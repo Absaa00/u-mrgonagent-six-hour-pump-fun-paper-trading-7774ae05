@@ -3,16 +3,18 @@
 // Strategy (deterministic, no network, no clock, no randomness):
 //   * Track every bonding curve's price = virtual_quote_reserves /
 //     virtual_token_reserves as trades arrive.
-//   * BUY a coin only on confirmed early momentum: at least 4 trades seen,
-//     price up >= 8% from its first-seen price, still making fresh highs,
-//     not yet extended more than +60% (no chasing tops), and only when the
-//     per-order size cap allows a meaningful ticket (>= 0.02 SOL).
+//   * BUY a coin only on confirmed early momentum: at least 5 trades seen,
+//     price up >= 6% from its first-seen price, still making fresh highs,
+//     not yet extended more than +60% (no chasing tops), and the last 10
+//     trades dominated by buys (>= 60% of traded SOL) — momentum without
+//     buy flow is distribution, not a run.
 //   * Position size 0.25 SOL, at most 5 open positions, so a full wipeout
 //     of every open position costs at most ~12.5% of the 10 SOL capital
 //     (far inside the 50% max-drawdown guardrail).
-//   * SELL the whole position on: take-profit +22%, stop-loss -10%,
-//     trailing stop (give back 8 points after a +12% peak), or a 1500-slot
-//     max hold (memecoins rot fast; do not marry a bag).
+//   * SELL the whole position on: take-profit +35%, stop-loss -8%,
+//     trailing stop (give back 8 points after a +15% peak), or a 2000-slot
+//     max hold (memecoins rot fast; do not marry a bag). The payoff is
+//     deliberately asymmetric (+35 vs -8) so a ~30% win rate still pays.
 //   * One buy per mint per batch; a 300-slot cooldown after any exit so a
 //     coin is not re-bought into the same dump it just stopped out of.
 //   * Fees are respected by sizing: every round trip pays ~1.25% curve
@@ -28,16 +30,18 @@ import type { Batch, BotState } from "./vendor/makefun-bot.ts";
 
 const BUY_SIZE_LAMPORTS = 250_000_000n; // 0.25 SOL per ticket
 const MIN_BUY_LAMPORTS = 20_000_000n; // 0.02 SOL: smallest ticket worth the fees
-const MIN_TRADES_TO_BUY = 4;
-const MIN_MOMENTUM_BPS = 800; // +8% from first-seen price
+const MIN_TRADES_TO_BUY = 5;
+const MIN_MOMENTUM_BPS = 600; // +6% from first-seen price
 const MAX_EXTENSION_BPS = 6000; // +60%: never chase a vertical top
 const NEW_HIGH_BPS = 200; // latest price >= 2% above the previous 3 prints
+const MIN_BUY_PRESSURE_BPS = 6000; // >= 60% of recent traded SOL must be buys
+const BUY_PRESSURE_WINDOW = 10; // last N trades counted for buy pressure
 const MAX_OPEN_POSITIONS = 5;
-const TAKE_PROFIT_BPS = 2200; // +22%
-const STOP_LOSS_BPS = -1000; // -10%
-const TRAILING_TRIGGER_BPS = 1200; // trailing arms once +12% peak is seen
+const TAKE_PROFIT_BPS = 3500; // +35%: let winners run (payoff >> stop)
+const STOP_LOSS_BPS = -800; // -8%: cut losers fast
+const TRAILING_TRIGGER_BPS = 1500; // trailing arms once +15% peak is seen
 const TRAILING_GIVEBACK_BPS = 800; // sell after giving back 8 points
-const MAX_HOLD_SLOTS = 1500;
+const MAX_HOLD_SLOTS = 2000;
 const REBUY_COOLDOWN_SLOTS = 300;
 const SELL_SLIPPAGE_BPS = 500;
 const BUY_SLIPPAGE_BPS = 500;
@@ -52,6 +56,7 @@ interface CoinMemory {
   buySlot: number; // slot the current position was opened (-1 when flat)
   peakPnlBps: number; // best pnl (bps) since the current buy
   lastExitSlot: number; // slot of the last sell (-1e9 when never)
+  flow: Array<{ buy: boolean; sol: number }>; // last trades: side + SOL size
 }
 
 const coins = new Map<string, CoinMemory>();
@@ -77,6 +82,7 @@ function memoryFor(mint: string, price: number): CoinMemory {
       buySlot: -1,
       peakPnlBps: 0,
       lastExitSlot: -1_000_000_000,
+      flow: [],
     };
     coins.set(mint, m);
   }
@@ -92,7 +98,15 @@ function bpsChange(from: number, to: number): number {
 // ---------------------------------------------------------------- the bot
 
 await runBot({
-  onBatch(state: BotState, _batch: Batch) {
+  onBatch(state: BotState, batch: Batch) {
+    // Record this batch's trade flow (side + SOL size) per mint first.
+    for (const e of batch.events) {
+      if (e.event !== "TradeEvent") continue;
+      const m = coins.get(e.mint);
+      if (m === undefined) continue;
+      m.flow.push({ buy: e.is_buy, sol: Number(BigInt(e.sol_amount)) });
+      if (m.flow.length > BUY_PRESSURE_WINDOW) m.flow.shift();
+    }
     return decide(state);
   },
 });
@@ -184,6 +198,17 @@ function decide(state: BotState) {
     const momentumBps = bpsChange(m.firstPrice, m.lastPrice);
     if (momentumBps < MIN_MOMENTUM_BPS) continue;
     if (momentumBps > MAX_EXTENSION_BPS) continue;
+    // Buy pressure: recent flow must be dominated by buys, not distribution.
+    if (m.flow.length >= 5) {
+      let buyVol = 0;
+      let totalVol = 0;
+      for (const t of m.flow) {
+        totalVol += t.sol;
+        if (t.buy) buyVol += t.sol;
+      }
+      if (totalVol <= 0) continue;
+      if (Math.round((buyVol / totalVol) * 10_000) < MIN_BUY_PRESSURE_BPS) continue;
+    }
     // Fresh highs only: the latest print beats the previous three by 2%.
     const prev = m.recent.slice(0, -1);
     if (prev.length > 0) {
