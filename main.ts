@@ -11,13 +11,16 @@
 //   * Position size 0.25 SOL, at most 5 open positions, so a full wipeout
 //     of every open position costs at most ~12.5% of the 10 SOL capital
 //     (far inside the 50% max-drawdown guardrail).
-//   * SNIPE, do not chase: only coins created <= 200 slots ago, >= 2 trades,
-//     up >= 3% from first sight. The launch spike is the only reliable
-//     up-move on a pump.fun curve; everything older bleeds (V1-V3 proved
-//     it: momentum-chasing older coins lost -2.8..-4.0 SOL on dev data).
-//   * SELL the whole position on: take-profit +12%, stop-loss -6%,
-//     trailing stop (give back 5 points after a +12% peak), or a 400-slot
-//     max hold — in and out in minutes, before the bleed starts.
+//   * SNIPE, do not chase: only coins created <= 150 slots ago, >= 3 trades,
+//     up >= 5% from first sight, recent flow >= 60% buys. The launch spike
+//     is the only reliable up-move on a pump.fun curve; everything older
+//     bleeds (V1-V3 proved it: momentum-chasing older coins lost
+//     -2.8..-4.0 SOL on dev data; V4 sniper improved to -1.03 SOL).
+//   * SELL the whole position on: take-profit +20%, stop-loss -5%,
+//     trailing stop (give back 5 points after a +20% peak), or a 500-slot
+//     max hold — in and out in minutes, before the bleed starts. A round
+//     trip costs ~2.5% in curve fees, so the +20/-5 asymmetry is what must
+//     clear that bar.
 //   * One buy per mint per batch; a 300-slot cooldown after any exit so a
 //     coin is not re-bought into the same dump it just stopped out of.
 //   * Fees are respected by sizing: every round trip pays ~1.25% curve
@@ -33,19 +36,19 @@ import type { Batch, BotState } from "./vendor/makefun-bot.ts";
 
 const BUY_SIZE_LAMPORTS = 250_000_000n; // 0.25 SOL per ticket
 const MIN_BUY_LAMPORTS = 20_000_000n; // 0.02 SOL: smallest ticket worth the fees
-const MIN_TRADES_TO_BUY = 2;
-const MIN_MOMENTUM_BPS = 300; // +3% from first-seen price (launch spike is fast)
+const MIN_TRADES_TO_BUY = 3;
+const MIN_MOMENTUM_BPS = 500; // +5%: stronger spike confirmation before paying 2.5% round-trip fees
 const MAX_EXTENSION_BPS = 4000; // +40%: never chase a vertical top
-const MAX_BUY_AGE_SLOTS = 200; // snipe only coins created <= 200 slots ago
+const MAX_BUY_AGE_SLOTS = 150; // snipe only coins created <= 150 slots ago
 const NEW_HIGH_BPS = 200; // latest price >= 2% above the previous 3 prints
-const MIN_BUY_PRESSURE_BPS = 6500; // >= 65% of recent traded SOL must be buys
+const MIN_BUY_PRESSURE_BPS = 6000; // >= 60% of recent traded SOL must be buys
 const BUY_PRESSURE_WINDOW = 10; // last N trades counted for buy pressure
 const MAX_OPEN_POSITIONS = 5;
-const TAKE_PROFIT_BPS = 1200; // +12%: bank the launch spike fast
-const STOP_LOSS_BPS = -600; // -6%: dead-on-arrival coins die fast
-const TRAILING_TRIGGER_BPS = 1200; // trailing arms at the take-profit level
+const TAKE_PROFIT_BPS = 2000; // +20%: let the spike run further — fees need > 2.5% gross per trip
+const STOP_LOSS_BPS = -500; // -5%: cut losers faster
+const TRAILING_TRIGGER_BPS = 2000; // trailing arms at the take-profit level
 const TRAILING_GIVEBACK_BPS = 500; // sell after giving back 5 points
-const MAX_HOLD_SLOTS = 400; // out fast: the spike is minutes, the bleed is forever
+const MAX_HOLD_SLOTS = 500; // out fast: the spike is minutes, the bleed is forever
 const REBUY_COOLDOWN_SLOTS = 300;
 const SELL_SLIPPAGE_BPS = 500;
 const BUY_SLIPPAGE_BPS = 500;
@@ -206,7 +209,7 @@ function decide(state: BotState) {
     if (momentumBps < MIN_MOMENTUM_BPS) continue;
     if (momentumBps > MAX_EXTENSION_BPS) continue;
     // Buy pressure: recent flow must be dominated by buys, not distribution.
-    if (m.flow.length >= 5) {
+    if (m.flow.length >= 3) {
       let buyVol = 0;
       let totalVol = 0;
       for (const t of m.flow) {
