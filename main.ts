@@ -11,10 +11,12 @@
 //   * Position size 0.25 SOL, at most 5 open positions, so a full wipeout
 //     of every open position costs at most ~12.5% of the 10 SOL capital
 //     (far inside the 50% max-drawdown guardrail).
-//   * SELL the whole position on: take-profit +35%, stop-loss -8%,
-//     trailing stop (give back 8 points after a +15% peak), or a 2000-slot
-//     max hold (memecoins rot fast; do not marry a bag). The payoff is
-//     deliberately asymmetric (+35 vs -8) so a ~30% win rate still pays.
+//   * SELL the whole position on: stop-loss -8%, trailing stop (give back
+//     12 points after a +25% peak), or a 4000-slot max hold. There is NO
+//     fixed take-profit: memecoin payoffs are fat-tailed, a few 2-5x runners
+//     pay for many small losers, so winners are banked by the trailing stop
+//     instead of capped. Entries are stricter (+10% momentum, >= 65% buy
+//     pressure) so fewer, better tickets pay the fee drag.
 //   * One buy per mint per batch; a 300-slot cooldown after any exit so a
 //     coin is not re-bought into the same dump it just stopped out of.
 //   * Fees are respected by sizing: every round trip pays ~1.25% curve
@@ -30,18 +32,18 @@ import type { Batch, BotState } from "./vendor/makefun-bot.ts";
 
 const BUY_SIZE_LAMPORTS = 250_000_000n; // 0.25 SOL per ticket
 const MIN_BUY_LAMPORTS = 20_000_000n; // 0.02 SOL: smallest ticket worth the fees
-const MIN_TRADES_TO_BUY = 5;
-const MIN_MOMENTUM_BPS = 600; // +6% from first-seen price
+const MIN_TRADES_TO_BUY = 6;
+const MIN_MOMENTUM_BPS = 1000; // +10% from first-seen price
 const MAX_EXTENSION_BPS = 6000; // +60%: never chase a vertical top
 const NEW_HIGH_BPS = 200; // latest price >= 2% above the previous 3 prints
-const MIN_BUY_PRESSURE_BPS = 6000; // >= 60% of recent traded SOL must be buys
+const MIN_BUY_PRESSURE_BPS = 6500; // >= 65% of recent traded SOL must be buys
 const BUY_PRESSURE_WINDOW = 10; // last N trades counted for buy pressure
 const MAX_OPEN_POSITIONS = 5;
-const TAKE_PROFIT_BPS = 3500; // +35%: let winners run (payoff >> stop)
+const TAKE_PROFIT_BPS = 100000; // no fixed take-profit: let runners run, trailing stop banks them
 const STOP_LOSS_BPS = -800; // -8%: cut losers fast
-const TRAILING_TRIGGER_BPS = 1500; // trailing arms once +15% peak is seen
-const TRAILING_GIVEBACK_BPS = 800; // sell after giving back 8 points
-const MAX_HOLD_SLOTS = 2000;
+const TRAILING_TRIGGER_BPS = 2500; // trailing arms once +25% peak is seen
+const TRAILING_GIVEBACK_BPS = 1200; // sell after giving back 12 points
+const MAX_HOLD_SLOTS = 4000;
 const REBUY_COOLDOWN_SLOTS = 300;
 const SELL_SLIPPAGE_BPS = 500;
 const BUY_SLIPPAGE_BPS = 500;
